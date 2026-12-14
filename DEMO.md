@@ -59,7 +59,7 @@ Se definen una sola vez en el proyecto y las comparten los dos servicios.
 
 | Variable | Valor |
 |---|---|
-| `NEXT_PUBLIC_API_URL` | `https://<dominio>/api/backend` |
+| `NEXT_PUBLIC_API_URL` | `https://<dominio>/api/backend` (en el navegador se usa el prefijo relativo `/api/backend`, así también funciona en la URL del deploy y en las previews) |
 | `NEXT_PUBLIC_SITE_URL` | `https://<dominio>` |
 | `NEXT_PUBLIC_WEBPAY_ENABLED` | `false` |
 | `AUTH_JWT_SECRET` | cadena aleatoria larga (`openssl rand -hex 32`) |

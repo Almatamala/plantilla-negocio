@@ -7,7 +7,32 @@
  */
 import { getSession, resetSession } from "@/lib/session-client";
 
-export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+/**
+ * Prefijo de la API **en el mismo dominio**: en Vercel el `vercel.json` manda `/api/backend/*` al servicio del
+ * backend, así que el navegador no necesita la URL absoluta ni pasa por CORS.
+ */
+const SAME_ORIGIN = "/api/backend";
+
+/** Un host local: en desarrollo no existe el rewrite, así que se usa la URL configurada tal cual. */
+const LOCAL_HOST = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
+
+/**
+ * URL base de la API.
+ *
+ * En el **servidor** es la URL absoluta configurada (el `fetch` de Node no acepta rutas relativas). En el
+ * **navegador** y fuera de local, si la API configurada es la del propio sitio (`…/api/backend`), se usa el
+ * prefijo relativo: así la tienda funciona igual en el dominio de producción, en la URL del deploy y en las
+ * previews, sin que el navegador bloquee las lecturas por CORS (que era lo que dejaba sin feed de Instagram
+ * y sin sesión a quien abría una URL de deploy).
+ */
+function resolveApiUrl(): string {
+  const configured = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000").replace(/\/+$/, "");
+  if (typeof window === "undefined") return configured;
+  if (LOCAL_HOST.test(window.location.host)) return configured;
+  return configured === SAME_ORIGIN || configured.endsWith(SAME_ORIGIN) ? SAME_ORIGIN : configured;
+}
+
+export const API_URL = resolveApiUrl();
 
 const ADMIN_TOKEN_KEY = "bosque-admin-token";
 
