@@ -60,8 +60,34 @@ function photos(product: Product): { main: string; detail: string } {
   return { main: list[0] ?? "", detail: list[1] ?? list[0] ?? "" };
 }
 
+/**
+ * Esqueleto de la sección mientras llegan los grupos y la tienda no tiene productos de respaldo: la misma
+ * grilla de dos paneles, con los marcos vacíos y los textos como barras. Así la sección no salta cuando
+ * llegan los productos reales.
+ */
+function HighlightsSkeleton() {
+  return (
+    <section id="novedades" aria-busy="true" className="bg-[var(--cream)]">
+      <div className="grid md:grid-cols-2 gap-1">
+        <div className="relative flex animate-pulse flex-col items-center justify-center bg-[var(--brand-surface)] px-14 py-12 md:px-24 md:py-16">
+          <div className="w-full max-w-sm">
+            <div className="h-3 w-24 rounded bg-[#e2e5df]"/>
+            <div className="mt-3 h-10 w-48 rounded bg-[#e2e5df]"/>
+            <div className="mt-4 h-[300px] w-full bg-[#e2e5df] md:h-[420px]"/>
+            <div className="mt-5 h-4 w-2/3 rounded bg-[#e2e5df]"/>
+            <div className="mt-2 h-4 w-1/3 rounded bg-[#e2e5df]"/>
+          </div>
+          <div className="mt-8 flex items-center gap-3">{Array.from({ length: 8 }).map((_, dot) => <span key={dot} className="h-3 w-3 rounded-full bg-[#d8dcd3]"/>)}</div>
+        </div>
+        <div className="min-h-[320px] animate-pulse bg-[#e2e5df] md:min-h-[560px]"/>
+      </div>
+      <span className="sr-only">Cargando los productos nuevos y más vendidos</span>
+    </section>
+  );
+}
+
 export function ProductHighlights({ fallback = [] }: { fallback?: Product[] }) {
-  const { recent, bestSellers } = useHighlights(fallback);
+  const { recent, bestSellers, loading } = useHighlights(fallback);
   const [index, setIndex] = useState(0);
   const [direction, setDirection] = useState(1);
 
@@ -71,7 +97,8 @@ export function ProductHighlights({ fallback = [] }: { fallback?: Product[] }) {
     ...recent.map((product) => ({ product, group: "Nuevo" })),
     ...bestSellers.map((product) => ({ product, group: "Más vendidos" })),
   ];
-  if (slides.length === 0) return null;
+  // Sin productos: si la respuesta todavía no llega, esqueleto; si ya llegó, la sección no se dibuja.
+  if (slides.length === 0) return loading ? <HighlightsSkeleton/> : null;
   const current = Math.min(index, slides.length - 1);
   const slide = slides[current];
   const { main, detail } = photos(slide.product);

@@ -53,7 +53,7 @@ function resolveEstado(value: string | null): Estado {
 
 function Retorno() {
   const params = useSearchParams();
-  const config = useStoreSettings();
+  const { config } = useStoreSettings();
   const estado = resolveEstado(params.get("estado"));
   const pedido = (params.get("pedido") ?? "").trim();
   const meta = ESTADOS[estado];

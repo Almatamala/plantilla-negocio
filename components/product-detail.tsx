@@ -66,7 +66,7 @@ export function ProductDetail({ slug }: { slug: string }) {
   const [qtyText, setQtyText] = useState("1");
   const [added, setAdded] = useState(false);
   const [catalog, setCatalog] = useState<Product[]>([]);
-  const config = useStoreSettings();
+  const { config } = useStoreSettings();
   const [drawer, setDrawer] = useState(false);
   const [reviews, setReviews] = useState<Review[]>([]);
   const [author, setAuthor] = useState("");

@@ -84,8 +84,8 @@ function LogoShapeTools({ shape }: { shape: string }) {
 export function Storefront({ products }: { products: Product[] }) {
   // El catálogo real (o la última versión conocida) sale de la lectura compartida: la ficha y el
   // checkout usan la misma (`lib/use-catalog.ts`).
-  const { catalog } = useCatalog(products);
-  const config = useStoreSettings();
+  const { catalog, loading: catalogLoading } = useCatalog(products);
+  const { config, loading: settingsLoading } = useStoreSettings();
   // Presente solo en el editor de la página (`/admin/editor`, D38); fuera de ahí vale `null`.
   const edit = useContentEdit();
   // El logo que se ve (el del borrador si se acaba de subir): decide si aparece el selector de forma (D50).
@@ -111,6 +111,9 @@ export function Storefront({ products }: { products: Product[] }) {
     maxPrice: range?.[1] ?? null,
   });
   const addToCart = (id: string) => { add(id); setDrawer(true); };
+  // Esqueletos de la carta: solo mientras no hay **nada** que mostrar (en la demo el catálogo ya viene puesto,
+  // así que se dibuja de inmediato).
+  const showSkeletons = catalogLoading && catalog.length === 0;
 
   // Catálogo paginado: la vitrina muestra 8 productos por página (4 columnas × 2 filas) y la página se
   // recorta al total para que un filtro más chico no deje la vitrina vacía.
@@ -133,7 +136,7 @@ export function Storefront({ products }: { products: Product[] }) {
   // La paleta editable (D29) entra como variables CSS en el `<main>`, así que la heredan la carta, el
   // header, el carrito lateral y el footer sin pasar ninguna prop.
   return <main className="theme-bosque min-h-screen overflow-hidden" style={themeVars(config.theme_colors)}>
-    <StoreHeader warm config={config} cartCount={count} onSearch={() => document.getElementById("buscador")?.focus()} onCartOpen={() => setDrawer(true)}/>
+    <StoreHeader warm config={config} loading={settingsLoading} cartCount={count} onSearch={() => document.getElementById("buscador")?.focus()} onCartOpen={() => setDrawer(true)}/>
     {/* Hero (A66/D47/D48/D49): la foto de fondo —la que se sube desde el editor de la página; **sin foto el hero queda sin fondo** (A74)— cubre toda la sección y el texto queda a la izquierda; el degradado hacia la derecha sale del color de la página (`--cream`), así la foto se mimetiza con el fondo. El **logo** de la esquina inferior es opcional (D49) y va de un **tamaño fijo**, con la forma del marco —círculo, bordes difuminados o flor— elegida en el editor (D50). En el editor aparecen encima los botones para cambiar cada foto y la foto se **arrastra para encuadrarla** (D51); por eso el degradado y el bloque de texto son `pointer-events-none` mientras se edita, así el gesto llega a la foto. La caja «Destacado · Colección destacada» se retiró. */}
     <section id="inicio" className="relative"><EditableImage field="hero_image" value={config.heroImage} position={config.heroImagePosition} panField="hero_image_position" resetTo="" resetLabel="Quitar foto" containerClassName="absolute inset-0" className="h-full w-full object-cover" controlsClassName="absolute right-5 top-5 z-50"/><div aria-hidden className="pointer-events-none absolute inset-0 bg-linear-to-r from-[var(--cream)] to-transparent to-60%"/><div className={`relative mx-auto max-w-7xl px-5 md:px-10 ${edit ? "pointer-events-none" : ""}`}><div className="flex min-h-[430px] max-w-xl flex-col justify-center py-14 md:py-20"><EditableText as="p" field="hero_eyebrow" value={config.eyebrow} className="mb-5 text-xs tracking-[.2em] text-[var(--brand-accent)] uppercase"/><EditableText as="h1" field="hero_title" value={config.headline} className="display max-w-xl text-5xl leading-[.96] md:text-7xl"/><EditableText as="p" field="hero_description" value={config.description} className="mt-7 max-w-md leading-7 text-[var(--brand-muted)]"/><Link href="/#coleccion" className="mt-9 inline-flex w-fit items-center gap-3 border-b border-[var(--brand-accent)] pb-2 text-sm font-medium">Ver productos <ArrowRight size={16}/></Link></div></div>{/* Logo de la tienda (D49, **opcional**): un marco en la esquina inferior derecha del hero, redondo o con forma de flor (D50). Sin logo no se dibuja nada y, en el editor de la página, queda el botón para subirlo más los de la forma. Va **después** del texto para quedar por encima: sin `z-index` en el contenedor, el botón sí puede subir sobre el velo. */}<EditableImage field="hero_logo" value={config.heroLogo} alt={config.name} containerClassName="absolute right-10 bottom-10 flex flex-col items-end gap-2" className={`h-20 w-20 border-4 border-white bg-white object-cover shadow-xl md:h-40 md:w-40 ${logoShapeClass(logoShape)}`} controlsClassName="relative z-50" tools={logoValue ? <LogoShapeTools shape={logoShape}/> : undefined} resetTo="" resetLabel="Quitar el logo" label="Logo de la tienda"/></section>
     <section id="coleccion" className="bg-[var(--brand-surface)] px-5 py-20 md:px-10"><div className="mx-auto max-w-7xl">
@@ -146,8 +149,9 @@ export function Storefront({ products }: { products: Product[] }) {
       {/* Carta limpia: solo foto, nombre y precio — sin categoría ni descripción debajo (referencia simplysweet.cl). */}
       {/* Al cambiar el filtro los productos que no coinciden se desvanecen y los que quedan se juntan: el
           layout de framer-motion anima la grilla, no solo desaparece. */}
-      <motion.div layout className="grid grid-cols-2 gap-x-1 gap-y-6 lg:grid-cols-4"><AnimatePresence mode="popLayout">{pageProducts.map((product) => { const photo = product.images?.[0] ?? product.image_url; return <motion.article key={product.id} layout initial={{ opacity: 0, scale: 0.96 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.96 }} transition={{ duration: 0.28, ease: "easeOut" }} className="group"><Link href={`/producto/${product.slug}`} className="relative block"><div data-tone={product.tone} className="product-visual relative aspect-[.83] overflow-hidden ">{photo ? <img src={photo} alt={product.name} className="absolute inset-0 h-full w-full object-cover"/> : null}{product.badge && <span className="absolute left-3 bottom-3 bg-white px-2 py-1 text-[10px] tracking-wider uppercase">{product.badge}</span>}<button onClick={(e) => { e.preventDefault(); addToCart(product.id); }} className="absolute right-3 bottom-3 grid h-10 w-10 place-items-center rounded-full bg-white opacity-100 transition disabled:cursor-not-allowed disabled:opacity-40 md:translate-y-2 md:opacity-0 md:group-hover:translate-y-0 md:group-hover:opacity-100" aria-label={`Agregar ${product.name}`}><Plus size={18}/></button></div></Link><div className="pt-4"><h3 className="display  flex justify-between items-baseline px-5"> <span>{product.name}</span> <span>{formatPrice(product.price)}</span> </h3></div></motion.article>; })}</AnimatePresence></motion.div>
-      {visible.length === 0 && <p className="py-12 text-center text-[var(--brand-muted)]">No encontramos productos con esos filtros.</p>}
+      {showSkeletons ? <div aria-hidden className="grid grid-cols-2 gap-x-1 gap-y-6 lg:grid-cols-4">{Array.from({ length: 8 }).map((_, slot) => <div key={slot} className="animate-pulse"><div className="aspect-[.83] w-full bg-[#e2e5df]"/><div className="mt-4 flex items-baseline justify-between gap-4 px-5"><span className="h-4 w-1/2 rounded bg-[#e2e5df]"/><span className="h-4 w-16 rounded bg-[#e2e5df]"/></div></div>)}</div> : <motion.div layout className="grid grid-cols-2 gap-x-1 gap-y-6 lg:grid-cols-4"><AnimatePresence mode="popLayout">{pageProducts.map((product) => { const photo = product.images?.[0] ?? product.image_url; return <motion.article key={product.id} layout initial={{ opacity: 0, scale: 0.96 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.96 }} transition={{ duration: 0.28, ease: "easeOut" }} className="group"><Link href={`/producto/${product.slug}`} className="relative block"><div data-tone={product.tone} className="product-visual relative aspect-[.83] overflow-hidden ">{photo ? <img src={photo} alt={product.name} className="absolute inset-0 h-full w-full object-cover"/> : null}<button onClick={(e) => { e.preventDefault(); addToCart(product.id); }} className="absolute right-3 bottom-3 grid h-10 w-10 place-items-center rounded-full bg-white opacity-100 transition disabled:cursor-not-allowed disabled:opacity-40 md:translate-y-2 md:opacity-0 md:group-hover:translate-y-0 md:group-hover:opacity-100" aria-label={`Agregar ${product.name}`}><Plus size={18}/></button></div></Link><div className="pt-4"><h3 className="display  flex justify-between items-baseline px-5"> <span>{product.name}</span> <span>{formatPrice(product.price)}</span> </h3></div></motion.article>; })}</AnimatePresence></motion.div>}
+      {/* Sin catálogo (la API no respondió y no hay respaldo) el aviso dice eso; con filtros, que no hay coincidencias. */}
+      {!showSkeletons && visible.length === 0 && <p className="py-12 text-center text-[var(--brand-muted)]">{search || category || range ? "No encontramos productos con esos filtros." : "Todavía no hay productos para mostrar."}</p>}
     </div></section>
     {/* Historia / «about us» (A76/D53): la **foto** es opcional y va **siempre a la izquierda**. Con
         foto, la sección queda partida en **dos mitades iguales** que se reparten todo el ancho: la de la
@@ -181,7 +185,7 @@ export function Storefront({ products }: { products: Product[] }) {
         muestran los productos del catálogo que ya tiene la tienda. */}
     <ProductHighlights fallback={catalog}/>
     <InstagramGrid/>
-    <StoreFooter config={config}/>
+    <StoreFooter config={config} loading={settingsLoading}/>
     <WhatsAppButton phone={config.whatsapp_phone}/>
     <FloatingCart count={count} onOpen={() => setDrawer(true)}/>
     <CartDrawer open={drawer} onClose={() => setDrawer(false)} cart={cart} products={catalog} onChange={change}/>

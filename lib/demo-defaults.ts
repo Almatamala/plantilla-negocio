@@ -1,5 +1,5 @@
 import rawSnapshot from "@/scripts/demo-snapshot.json";
-import { products as templateProducts, type Product, type ProductStatus } from "@/lib/products";
+import type { Product, ProductStatus } from "@/lib/products";
 import { mergeSettings, storeConfig, type ApiSettings } from "@/lib/store-config";
 
 /**
@@ -11,12 +11,14 @@ import { mergeSettings, storeConfig, type ApiSettings } from "@/lib/store-config
  * o con la base sin sembrar mostraba «Tienda Base» en vez de la repostería. Con esto, la demo **parte**
  * de Bosque y la API solo la ajusta: lo que no responde nunca deja la tienda con la identidad genérica.
  *
- * Modo demo: **solo** se activa con `NEXT_PUBLIC_DEMO_MODE=true` en el proyecto de Vercel de la demo.
- * Sin la variable (local, o una tienda real) la tienda sigue partiendo de la plantilla, así que este
- * respaldo nunca cambia el comportamiento de un desarrollo ni el de una tienda en producción. Al ser
- * `NEXT_PUBLIC_*`, se fija al compilar.
+ * Modo demo: se activa **solo en Vercel** (el despliegue de la demo). `NEXT_PUBLIC_VERCEL_ENV` la
+ * inyecta Vercel al compilar, así que en local vale `undefined` y la tienda sigue partiendo de la
+ * plantilla: este respaldo nunca cambia un desarrollo. En Vercel se prende solo, sin tener que cargar
+ * una variable más, y se apaga con `NEXT_PUBLIC_DEMO_MODE=false` para desplegar una tienda real.
+ * Al ser `NEXT_PUBLIC_*`, se fija al compilar.
  */
-export const demoMode = process.env.NEXT_PUBLIC_DEMO_MODE === "true";
+const demoFlag = process.env.NEXT_PUBLIC_DEMO_MODE;
+export const demoMode = demoFlag ? demoFlag === "true" : Boolean(process.env.NEXT_PUBLIC_VERCEL_ENV);
 
 type SnapshotProduct = {
   name: string;
@@ -96,8 +98,11 @@ export const demoApiSettings: ApiSettings = {
  */
 export const demoStoreConfig = mergeSettings(storeConfig, demoApiSettings);
 
-/** Productos con los que se dibuja la vitrina: los de la demo, o los de la plantilla fuera del modo demo. */
-export const initialProducts: Product[] = demoMode ? demoProducts : templateProducts;
+/**
+ * Productos con los que se dibuja la vitrina: los de la demo o, fuera del modo demo, ninguno. La tienda
+ * nunca inventa productos: si la API no responde, la vitrina queda vacía hasta que conteste.
+ */
+export const initialProducts: Product[] = demoMode ? demoProducts : [];
 
 /**
  * ¿La fila de `store_settings` tiene contenido propio? Una base recién creada responde con el nombre de

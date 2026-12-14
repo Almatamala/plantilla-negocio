@@ -15,7 +15,7 @@ import { loadResource } from "@/lib/resource";
  * componentes que lo necesitan a la vez hacen una única petición. El respaldo de la última versión
  * conocida sigue viniendo de `lib/offline-cache.ts` (D20).
  *
- * Mientras la API responde se muestran los productos de partida (los demo de la plantilla) y `offline`
+ * Mientras la API responde se muestran los productos de partida (los de la demo, o ninguno fuera de ella) y `offline`
  * queda en `false`; si la API no responde, `offline` pasa a `true` (el checkout lo usa para bloquear el
  * pedido y la tienda para no ofrecer un catálogo que no es el suyo).
  *
@@ -43,16 +43,20 @@ export async function loadCatalog(): Promise<Product[] | null> {
   return (await readCatalog()).catalog;
 }
 
-export function useCatalog(initial: Product[] = initialProducts): { catalog: Product[]; offline: boolean } {
+export function useCatalog(initial: Product[] = initialProducts): { catalog: Product[]; offline: boolean; loading: boolean } {
   const [catalog, setCatalog] = useState<Product[]>(initial);
   const [offline, setOffline] = useState(false);
+  // `loading` arranca en `true` y baja con la **primera** respuesta (de la API o del respaldo): la vitrina
+  // usa los esqueletos solo mientras no hay nada que mostrar (`loading && catalog.length === 0`).
+  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     let active = true;
     void readCatalog().then(({ catalog: value, offline: stale }) => {
       if (!active) return;
       setOffline(stale);
-      // Una tienda **sin productos activos** deja la vitrina como está (los demo de la plantilla) pero el
+      setLoading(false);
+      // Una tienda **sin productos activos** deja la vitrina como está (los de la demo, o vacía) pero el
       // carrito ya quedó purgado: todos sus ítems eran de productos que ya no existen.
       if (value?.length) setCatalog(value);
     });
@@ -61,5 +65,5 @@ export function useCatalog(initial: Product[] = initialProducts): { catalog: Pro
     };
   }, []);
 
-  return { catalog, offline };
+  return { catalog, offline, loading };
 }

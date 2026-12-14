@@ -34,6 +34,7 @@ export function StoreHeader({
   onCartOpen,
   cartHref = "/checkout",
   warm = false,
+  loading = false,
 }: {
   config: ShellConfig;
   cartCount?: number;
@@ -41,6 +42,8 @@ export function StoreHeader({
   onCartOpen?: () => void;
   cartHref?: string;
   warm?: boolean;
+  /** Los ajustes todavía no llegan: el nombre se dibuja como esqueleto en vez de «Tienda Base». */
+  loading?: boolean;
 }) {
   const [menu, setMenu] = useState(false);
   const account = useAccountLink();
@@ -69,7 +72,7 @@ export function StoreHeader({
               igual, pero una `translate` crea un **contexto de apilado** propio y en el editor dejaba el
               título (texto y borde) por debajo del velo. Sin `translate`, el título editable se comporta
               como el resto: `z-index` lo sube por encima del velo y se lee blanco. */}
-          <Link href="/" className="display text-3xl tracking-tight md:absolute md:inset-x-0 md:mx-auto md:w-fit"><EditableText field="name" value={config.name}/></Link>
+          <Link href="/" className="display text-3xl tracking-tight md:absolute md:inset-x-0 md:mx-auto md:w-fit">{loading ? <><span aria-hidden className="inline-block h-7 w-44 animate-pulse rounded bg-[#e2e5df]"/><span className="sr-only">Cargando la tienda</span></> : <EditableText field="name" value={config.name}/>}</Link>
           <div className="flex items-center gap-4">
             {onSearch
               ? <button onClick={onSearch} aria-label="Buscar"><Search size={20}/></button>
@@ -104,7 +107,7 @@ export function StoreHeader({
  * Los tonos salen de las variables `--brand-*` (D29), que las vistas cálidas escriben en línea con lo
  * que el dueño guardó en Contenido › Colores; el texto claro sobre la tinta se deriva con `color-mix`.
  */
-export function StoreFooter({ config }: { config: ShellConfig }) {
+export function StoreFooter({ config, loading = false }: { config: ShellConfig; loading?: boolean }) {
   const year = new Date().getFullYear();
   const email = config.contact_email?.trim();
   const phone = config.contact_phone?.trim();
@@ -120,7 +123,7 @@ export function StoreFooter({ config }: { config: ShellConfig }) {
         <div>
           {/* El nombre del pie **no es editable a propósito**: se cambia en el título de arriba (el primero de
               la página) y el pie y el copyright lo siguen. */}
-          <p className="display text-3xl">{config.name}</p>
+          <p className="display text-3xl">{loading ? <span aria-hidden className="inline-block h-7 w-40 animate-pulse rounded bg-white/20"/> : config.name}</p>
           <EditableText as="p" field="footer_tagline" value={config.footerTagline ?? ""} className={`mt-3 max-w-xs text-sm leading-6 ${muted}`}/>
         </div>
         {hasContact && (
@@ -146,7 +149,7 @@ export function StoreFooter({ config }: { config: ShellConfig }) {
       <div className="border-t border-[var(--brand-muted)] px-5 py-5 md:px-10">
         <div className={`mx-auto flex max-w-7xl flex-col gap-2 text-xs md:flex-row md:items-center md:justify-between ${muted}`}>
           {/* El copyright usa el **mismo** campo que el título de arriba (`name`): no tiene texto propio. */}
-          <p>© {year} {config.name}. Todos los derechos reservados.</p>
+          <p>© {year} {loading ? <span aria-hidden className="inline-block h-3 w-32 animate-pulse rounded bg-white/20"/> : config.name}. Todos los derechos reservados.</p>
           <EditableText as="p" field="footer_location" value={config.footerLocation ?? ""}/>
         </div>
       </div>

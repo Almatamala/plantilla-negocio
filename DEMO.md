@@ -70,7 +70,7 @@ Se definen una sola vez en el proyecto y las comparten los dos servicios.
 | `UPLOAD_DIR` | `/tmp/uploads` |
 | `STORE_NAME` | `BOSQUE` |
 | `STORE_URL` | `https://<dominio>` |
-| `NEXT_PUBLIC_DEMO_MODE` | `true` (solo en el proyecto de la demo; ver «La tienda siempre se ve como Bosque») |
+| `NEXT_PUBLIC_DEMO_MODE` | No hace falta: se activa sola en Vercel. Ponla en `false` solo para desplegar una tienda real (ver «La tienda siempre se ve como Bosque») |
 
 **Déjalo vacío a propósito:** `RESEND_API_KEY`, `RESEND_EMAIL_FROM`, `GOOGLE_CLIENT_ID`,
 `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI` y todo `TBK_*`. Sin Resend la confirmación por correo se
@@ -125,12 +125,13 @@ Los textos, las fotos y el catálogo del snapshot también se empaquetan en el *
 la API y vuelve a ella si la API no responde, tarda o su base quedó sin sembrar. Por eso una primera
 visita ya no muestra «Tienda Base» mientras carga (o cuando la base de Neon está dormida).
 
-Esto es **solo para el despliegue de la demo**: se activa con `NEXT_PUBLIC_DEMO_MODE=true` en el
-proyecto de Vercel de la demo. Sin la variable, la tienda se comporta como siempre (local y tiendas
-reales parten de la plantilla y de la API). Se fija al compilar, como el resto de `NEXT_PUBLIC_*`: si
-la agregas o la cambias, vuelve a desplegar. Cuando cambies productos o textos en la base, corre
-`npm run demo:export` para actualizar también ese respaldo (si no, el respaldo queda con la versión
-anterior del snapshot).
+Esto es **solo para el despliegue en Vercel** (la demo corre serverless) y arranca **solo**: Vercel
+deja `NEXT_PUBLIC_VERCEL_ENV` al compilar, así que en local esa variable no existe y la tienda parte de
+la plantilla como siempre. Para desplegar una tienda real en Vercel, pon `NEXT_PUBLIC_DEMO_MODE=false`.
+Se fija al compilar, como el resto de `NEXT_PUBLIC_*`: si la cambias, vuelve a desplegar. El respaldo del
+frontend **no** se actualiza solo: cuando cambies productos o textos en la base, corre
+`npm run demo:export`, revisa que `scripts/demo-snapshot.json` traiga los productos nuevos y vuelve a
+desplegar (si no, la primera visita muestra la lista del snapshot anterior).
 
 ## 5. Sembrar los datos de la demo
 

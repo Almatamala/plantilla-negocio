@@ -9,7 +9,6 @@ export type Product = {
   category: string;
   description: string;
   tone: "warm" | "deep" | "light" | "classic";
-  badge?: string;
   images?: string[];
   image_url?: string | null;
   ingredients?: string;
@@ -20,34 +19,9 @@ export type Product = {
   preparation_days: number;
 };
 
-export const products: Product[] = [
-  {
-    id: "1", slug: "producto-uno", name: "Producto Uno", price: 34990, category: "Destacados",
-    description: "Una descripción breve y clara de este producto.", tone: "warm", badge: "Más vendido",
-    ingredients: "Harina de trigo, mantequilla, azúcar de caña, huevos de campo.",
-    allergens: ["gluten", "lacteos", "huevo"],
-    inventory: 8, status: "active", preparation_days: 1,
-  },
-  {
-    id: "2", slug: "producto-dos", name: "Producto Dos", price: 42990, category: "Novedades",
-    description: "Ideal para presentar una nueva línea o colección.", tone: "light",
-    ingredients: "Harina, frutos secos tostados, miel local.",
-    allergens: ["gluten", "frutos-secos"],
-    inventory: 3, status: "active", preparation_days: 2,
-  },
-  {
-    id: "3", slug: "producto-tres", name: "Producto Tres", price: 48990, category: "Destacados",
-    description: "Información adaptable a cualquier tipo de inventario.", tone: "deep", badge: "Edición limitada",
-    ingredients: "Masa madre, chocolate, avellanas.", allergens: ["gluten", "frutos-secos"],
-    inventory: 0, status: "active", preparation_days: 3,
-  },
-  {
-    id: "4", slug: "producto-cuatro", name: "Producto Cuatro", price: 37990, category: "Colección",
-    description: "Un producto más para completar tu catálogo inicial.", tone: "classic",
-    ingredients: "Harina integral, semillas.", allergens: ["gluten", "sesamo"],
-    inventory: 0, status: "active", preparation_days: 2,
-  },
-];
+/* La carta de ejemplo («Producto Uno»…) se retiró: la tienda solo muestra el catálogo que llega de la API
+ * (o el respaldo empaquetado de la demo, ver `lib/demo-defaults.ts`). Sin catálogo, la vitrina queda vacía
+ * con su aviso, en vez de inventar productos que la tienda no vende. */
 
 /** Producto tal como lo devuelve la API (`/api/products`). */
 export type ApiProduct = {

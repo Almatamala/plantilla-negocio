@@ -31,13 +31,17 @@ export function loadSettings() {
  * «Tienda Base». La API sigue mandando cuando responde con contenido; una fila vacía (`hasStoreContent`
  * en `false`) no reemplaza la identidad de la demo.
  */
-export function useStoreSettings(): StoreConfig {
+export function useStoreSettings(): { config: StoreConfig; loading: boolean } {
   const [config, setConfig] = useState<StoreConfig>(demoMode ? demoStoreConfig : storeConfig);
+  // En la demo la identidad ya es la de Bosque, así que no hay nada que esperar. Fuera de ella el nombre
+  // inicial es el de la plantilla («Tienda Base») y las pantallas muestran un esqueleto en su lugar.
+  const [loading, setLoading] = useState(!demoMode);
 
   useEffect(() => {
     let active = true;
     void loadSettings().then(({ value }) => {
       if (!active) return;
+      setLoading(false);
       if (!value) {
         // Sin respuesta ni respaldo: en la demo se queda con Bosque en vez de la plantilla.
         if (demoMode) setConfig(demoStoreConfig);
@@ -54,5 +58,5 @@ export function useStoreSettings(): StoreConfig {
     };
   }, []);
 
-  return config;
+  return { config, loading };
 }

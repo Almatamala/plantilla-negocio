@@ -45,7 +45,7 @@ export default function CheckoutPage() {
   const agenda = useAgenda();
   // Envío a domicilio (D44): si no hay zonas activas, el checkout solo ofrece retiro presencial.
   const { zones: deliveryZones } = useDeliveryZones();
-  const config = useStoreSettings();
+  const { config } = useStoreSettings();
   /** Puntos y franjas reales de la API. Si no responden, el checkout avisa en vez de inventarlos. */
   const zones = agenda.zones;
   const slots = agenda.slots;

@@ -64,18 +64,23 @@ function fallbackGroups(list: Product[]): Highlights {
  * Destacados de la vitrina. `fallback` es el catálogo que la pantalla ya cargó: mientras el endpoint no
  * responda —y no haya respaldo— la sección muestra esos productos en lugar de quedarse en blanco.
  */
-export function useHighlights(fallback: Product[] = []): Highlights {
+export function useHighlights(fallback: Product[] = []): Highlights & { loading: boolean } {
   const [loaded, setLoaded] = useState<Highlights | null>(null);
+  // `loading` baja con la primera respuesta (de la API o del respaldo); la sección muestra esqueletos solo
+  // mientras no haya productos que dibujar.
+  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     let active = true;
     void loadResource("highlights", fetchHighlights).then(({ value }) => {
-      if (active && value) setLoaded(value);
+      if (!active) return;
+      if (value) setLoaded(value);
+      setLoading(false);
     });
     return () => {
       active = false;
     };
   }, []);
 
-  return loaded ?? fallbackGroups(fallback);
+  return { ...(loaded ?? fallbackGroups(fallback)), loading };
 }

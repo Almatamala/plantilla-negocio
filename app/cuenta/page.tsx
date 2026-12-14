@@ -37,7 +37,7 @@ export default function CuentaPage() {
   const session = useSession();
   const user = session.user;
   const { count } = useCart();
-  const config = useStoreSettings();
+  const { config } = useStoreSettings();
   /** Lo que el cliente editó en el formulario; lo demás se toma de su sesión. */
   const [edits, setEdits] = useState<{ name?: string; phone?: string; address?: string; region?: string; city?: string }>({});
   const [orders, setOrders] = useState<MyOrder[]>([]);
