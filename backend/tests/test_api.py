@@ -839,11 +839,13 @@ def test_performance_indexes_apuntan_a_columnas_existentes():
     tabla o de columna mal escrito se detecta acá y no al arrancar la API contra PostgreSQL, que es donde
     corren de verdad.
     """
+    from app.schema import PERFORMANCE_INDEXES
+
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     main.Base.metadata.create_all(bind=engine)
     with engine.begin() as connection:
         for _ in range(2):
-            for statement in main.PERFORMANCE_INDEXES:
+            for statement in PERFORMANCE_INDEXES:
                 connection.execute(text(statement))
         created = set(connection.execute(text("SELECT name FROM sqlite_master WHERE type = 'index'")).scalars().all())
         assert {
@@ -852,6 +854,11 @@ def test_performance_indexes_apuntan_a_columnas_existentes():
             "idx_reviews_product_status_created",
             "idx_reviews_status_created",
             "idx_orders_created_at",
+            "idx_orders_customer_id",
+            "idx_orders_status_created_at",
+            "idx_products_status_created_at",
+            "idx_products_category_id",
+            "idx_time_slots_zone_id",
         } <= created
 
 

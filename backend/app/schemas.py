@@ -1,7 +1,7 @@
 import re
 from datetime import date, datetime
 from typing import Literal
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, HttpUrl, field_validator
 
 ProductStatus = Literal["active", "inactive"]
 # Estados del pedido (D37): un pedido en preparación ya está pagado (por la web o por un acuerdo
@@ -47,23 +47,25 @@ class ProfilePatch(BaseModel):
 
 class RegisterIn(BaseModel):
     name: str = Field(min_length=1, max_length=180)
-    email: str = Field(max_length=254)
+    # `EmailStr` valida el formato en la puerta (un correo con un punto o un dominio mal escritos no se
+    # guarda y no se le manda nada a Resend).
+    email: EmailStr = Field(max_length=254)
     password: str = Field(min_length=8, max_length=200)
 
 
 class LoginIn(BaseModel):
-    email: str = Field(max_length=254)
+    email: EmailStr = Field(max_length=254)
     password: str = Field(min_length=1, max_length=200)
 
 
 class VerifyEmailIn(BaseModel):
     """Código temporal de 6 dígitos que llega por correo al crear la cuenta."""
-    email: str = Field(max_length=254)
+    email: EmailStr = Field(max_length=254)
     code: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
 
 
 class ResendCodeIn(BaseModel):
-    email: str = Field(max_length=254)
+    email: EmailStr = Field(max_length=254)
 
 
 class CategoryIn(BaseModel):

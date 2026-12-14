@@ -5,11 +5,11 @@ import secrets
 import uuid
 from datetime import date, datetime, time, timedelta, timezone
 from contextlib import asynccontextmanager, suppress
-from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Response, UploadFile, status
+from fastapi import BackgroundTasks, Depends, FastAPI, File, Header, HTTPException, Query, Response, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from jwt import decode as jwt_decode, encode as jwt_encode
-from sqlalchemy import func, select, text, update
+from sqlalchemy import case, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 import bcrypt
@@ -18,6 +18,7 @@ from . import instagram
 from .config import get_settings
 from .database import Base, engine, get_db
 from .emails import send_order_confirmation, send_verification_code
+from .migrate import run_migrations
 from .models import Category, ClosedDay, DeliveryZone, Order, OrderItem, Product, Profile, Review, ShippingZone, StoreSettings, TimeSlot
 from .schemas import CategoryIn, CategoryOut, ClosedDayIn, ClosedDayOut, DeliveryZoneIn, DeliveryZoneOut, DeliveryZonePatch, HighlightsOut, InstagramFeedOut, InstagramTokenIn, InstagramTokenStatusOut, LoginIn, OrderIn, OrderOut, OrderStatusPatch, ProductIn, ProductOut, ProfileOut, ProfilePatch, RegisterIn, ReportOut, ReportPlaceOut, ReportProductOut, ReportSlotOut, ReportTotalsOut, ReportWeekdayOut, ResendCodeIn, ReviewIn, ReviewOut, ReviewStatusPatch, SettingsIn, SettingsOut, ShippingZoneIn, ShippingZoneOut, ShippingZonePatch, TimeSlotIn, TimeSlotOut, TimeSlotPatch, VerifyEmailIn
 
@@ -26,6 +27,12 @@ logger = logging.getLogger("bosque.main")
 
 UPLOAD_DIR = os.environ.get("UPLOAD_DIR", "uploads")
 os.makedirs(UPLOAD_DIR, exist_ok=True)
+
+# Imágenes del panel (portada, logo, historia y fotos de producto): se aceptan solo formatos de imagen y
+# un tope de tamaño. Lo que se guarda se sirve tal cual desde `/uploads`, así que un archivo con
+# extensión de imagen pero contenido HTML/JS quedaría ejecutable en el dominio de la tienda.
+ALLOWED_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif"}
+MAX_UPLOAD_BYTES = 5 * 1024 * 1024
 
 SESSION_MAX_AGE_DAYS = 30
 GOOGLE_AUTHORIZE_URL = "https://accounts.google.com/o/oauth2/auth"
@@ -42,196 +49,6 @@ def google_client() -> OAuth2Client:
     )
 
 
-# Columnas retiradas (sellos artesanal/sustentable, días de anticipación y el «acepta bajo pedido»,
-# que ahora es implícito de toda la tienda —D35—). `create_all` crea tablas pero no altera las
-# existentes, así que en bases ya creadas quitamos estas columnas al arrancar para que los INSERT no
-# fallen por NOT NULL.
-LEGACY_PRODUCT_COLUMNS = ("artisan_seal", "sustainable", "lead_time_days", "allow_backorder")
-
-# Puntos de retiro (D16): se retiró el despacho a domicilio (no existe el servicio) y la cobertura
-# por áreas; cada punto se define por **ubicación**. La **nota del pedido** también se retiró (D17)
-# y el **tipo del punto** y el **tipo de entrega del pedido** se unificaron en retiro presencial
-# (D33): `shipping_zones.type` y `orders.fulfillment` se eliminan al arrancar en PostgreSQL.
-# Agenda por punto (D18): las franjas cuelgan del punto y guardan sus días; el horario en texto libre
-# del punto se retira (se deriva de sus franjas) y las franjas globales viejas se eliminan, porque
-# ahora toda franja pertenece a un punto. La franja **no tiene nombre** (se nombra por su horario) y
-# los **cierres semanales** (`closed_weekdays`) se retiraron: la disponibilidad sale de los días de
-# cada franja más las **fechas cerradas** puntuales (`closed_days`).
-# Como `create_all` no altera tablas existentes, se aplica al arrancar en PostgreSQL.
-AGENDA_COLUMNS = (
-    "ALTER TABLE shipping_zones ADD COLUMN IF NOT EXISTS location TEXT",
-    "ALTER TABLE shipping_zones DROP COLUMN IF EXISTS type",
-    "ALTER TABLE shipping_zones DROP COLUMN IF EXISTS areas",
-    "ALTER TABLE shipping_zones DROP COLUMN IF EXISTS schedule",
-    "ALTER TABLE time_slots ADD COLUMN IF NOT EXISTS zone_id VARCHAR(36) REFERENCES shipping_zones(id) ON DELETE CASCADE",
-    "ALTER TABLE time_slots ADD COLUMN IF NOT EXISTS weekdays JSON NOT NULL DEFAULT '[]'",
-    "ALTER TABLE time_slots DROP COLUMN IF EXISTS label",
-    "DROP TABLE IF EXISTS closed_weekdays",
-    "ALTER TABLE closed_days DROP COLUMN IF EXISTS reason",
-    "DELETE FROM time_slots WHERE zone_id IS NULL",
-    "ALTER TABLE orders DROP COLUMN IF EXISTS notes",
-    "ALTER TABLE orders DROP COLUMN IF EXISTS fulfillment",
-)
-
-# Contenido retirado del catálogo: los campos SEO y el SKU del producto, las **variantes** (tabla
-# completa, más su columna en `order_items`) y las **páginas editables** (`pages` y `/api/pages`).
-# Ninguno tenía pantalla en el panel ni consumidor en la tienda: el «contenido editable» del plan es
-# `store_settings` y el producto no usa variantes (el panel siempre enviaba una lista vacía, D22).
-# `create_all` no elimina lo que ya existe, así que se quitan al arrancar en PostgreSQL para que una
-# base ya creada quede igual que una nueva. El orden importa: primero la columna que apunta a la tabla.
-RETIRED_CATALOG_OBJECTS = (
-    "ALTER TABLE order_items DROP COLUMN IF EXISTS variant_id",
-    "DROP TABLE IF EXISTS product_variants",
-    "ALTER TABLE products DROP COLUMN IF EXISTS sku",
-    "ALTER TABLE products DROP COLUMN IF EXISTS seo_title",
-    "ALTER TABLE products DROP COLUMN IF EXISTS seo_description",
-    "DROP TABLE IF EXISTS pages",
-)
-
-# Columnas agregadas después de la primera versión del schema (`create_all` no altera tablas
-# existentes). `email_verified` entra con DEFAULT TRUE para que las cuentas ya creadas queden
-# confirmadas y solo las nuevas pidan el código de 6 dígitos.
-PROFILE_VERIFICATION_COLUMNS = (
-    "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS email_verified BOOLEAN NOT NULL DEFAULT TRUE",
-    "ALTER TABLE profiles ALTER COLUMN email_verified SET DEFAULT FALSE",
-    "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS verification_code_hash VARCHAR(255)",
-    "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS verification_expires_at TIMESTAMPTZ",
-    "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS verification_sent_at TIMESTAMPTZ",
-    "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS verification_sends INTEGER NOT NULL DEFAULT 0",
-    "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS verification_attempts INTEGER NOT NULL DEFAULT 0",
-)
-
-# Contenido de la tienda: la **paleta de marca editable** (D29), las **imágenes del hero** —la foto y el
-# **logo** opcional (D47/D49), editables desde el editor visual de la página— y los textos que el **editor
-# visual** (D38) pasó a editar —antetítulos, bajada y ubicación del pie— viven junto a los demás ajustes
-# de `store_settings`; `create_all` no altera tablas existentes, así que se agregan al arrancar en
-# PostgreSQL.
-STORE_CONTENT_COLUMNS = (
-    "ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS theme_colors JSON",
-    "ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS hero_image VARCHAR(500)",
-    "ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS hero_logo VARCHAR(500)",
-    "ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS hero_logo_shape VARCHAR(20)",
-    "ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS hero_image_position VARCHAR(20)",
-    "ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS hero_eyebrow VARCHAR(160)",
-    "ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS story_eyebrow VARCHAR(160)",
-    "ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS story_image VARCHAR(500)",
-    "ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS footer_location VARCHAR(160)",
-    "ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS footer_tagline TEXT",
-)
-
-# Ajustes retirados de `store_settings`: los productos por página de «Productos destacados» quedaron
-# **fijos en 8** (D26), la **URL del iframe del widget de Instagram** sale al reemplazar el widget de
-# terceros por el feed propio con la API de Instagram (D30) y los **datos bancarios** salen porque la
-# web dejó de ofrecer transferencia (el pago se coordina por WhatsApp, D34). El **lado de la foto de la
-# historia** (`story_image_side`) también se retira (D53): la foto va **siempre a la izquierda**, así que
-# era un ajuste de un solo valor útil. Las **tres tarjetas de beneficios** (`benefit_1_title` …
-# `benefit_3_text`) se retiran con la sección que las mostraba: la vitrina las reemplazó por los
-# **destacados** de productos (4 recientes + 4 más vendidos, D54), así que no quedaba ningún consumidor.
-# Todo sale del panel y de la API y las columnas se eliminan al arrancar para que una base ya creada
-# quede igual que una nueva.
-RETIRED_STORE_SETTINGS_COLUMNS = (
-    "ALTER TABLE store_settings DROP COLUMN IF EXISTS products_per_page",
-    "ALTER TABLE store_settings DROP COLUMN IF EXISTS instagram_embed_url",
-    "ALTER TABLE store_settings DROP COLUMN IF EXISTS bank_account_info",
-    "ALTER TABLE store_settings DROP COLUMN IF EXISTS story_image_side",
-    "ALTER TABLE store_settings DROP COLUMN IF EXISTS benefit_1_title",
-    "ALTER TABLE store_settings DROP COLUMN IF EXISTS benefit_1_text",
-    "ALTER TABLE store_settings DROP COLUMN IF EXISTS benefit_2_title",
-    "ALTER TABLE store_settings DROP COLUMN IF EXISTS benefit_2_text",
-    "ALTER TABLE store_settings DROP COLUMN IF EXISTS benefit_3_title",
-    "ALTER TABLE store_settings DROP COLUMN IF EXISTS benefit_3_text",
-)
-
-# Días de preparación del producto (D35). Como `create_all` no altera tablas existentes, la columna
-# se agrega al arrancar en PostgreSQL. La **reserva de stock** de pedidos pendientes se retiró: la
-# tienda es «bajo pedido», el pedido ya no descuenta stock ni vence, y `orders.expires_at` se elimina.
-ORDER_PREPARATION_COLUMNS = (
-    "ALTER TABLE products ADD COLUMN IF NOT EXISTS preparation_days INTEGER NOT NULL DEFAULT 0",
-    "ALTER TABLE orders DROP COLUMN IF EXISTS expires_at",
-)
-
-# El producto tiene **dos estados**: `active` (visible en la tienda) e `inactive` (oculto en la tienda
-# pero visible en el panel de inventario). Los estados retirados (`draft`, `sold_out`, `preorder`) se
-# convierten a `active` al arrancar para que ningún producto quede oculto por sorpresa.
-PRODUCT_STATUS_STATEMENTS = (
-    "UPDATE products SET status = 'active' WHERE status NOT IN ('active', 'inactive')",
-)
-
-# Estados del pedido (D37): `paid` y `preparing` se unifican en `pending` porque un pedido en
-# preparación ya está pagado (por la web o por un acuerdo hablado cargado en el panel). Los pedidos
-# guardados en esos estados se convierten a `pending` al arrancar, como con los estados del producto.
-ORDER_STATUS_STATEMENTS = (
-    "UPDATE orders SET status = 'pending' WHERE status IN ('paid', 'preparing')",
-)
-
-# Dirección de envío predeterminada del cliente (D44): el checkout la precarga y el cliente la
-# actualiza en Mi cuenta. Como `create_all` no altera tablas existentes, se agregan al arrancar.
-PROFILE_ADDRESS_COLUMNS = (
-    "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS address VARCHAR(200)",
-    "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS region VARCHAR(120)",
-    "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS city VARCHAR(120)",
-)
-
-# Instagram (D30): la tabla `instagram_token` guarda además la **cuenta** del feed, para que una demo
-# sembrada por API (`PUT /api/instagram/token`) no dependa de `INSTAGRAM_USER_ID` en el entorno. La tabla la
-# crea `create_all`; la columna se agrega al arrancar porque una base ya creada no la tiene.
-INSTAGRAM_CREDENTIALS_COLUMNS = (
-    "ALTER TABLE instagram_token ADD COLUMN IF NOT EXISTS user_id VARCHAR(64)",
-)
-
-# Entrega del pedido (D44): `pickup` (retiro presencial) o `delivery` (envío a domicilio con dirección y
-# tarifa). La tabla `delivery_zones` la crea `create_all` (tabla nueva); estas columnas se agregan a
-# `orders` porque `create_all` no altera tablas ya creadas.
-ORDER_DELIVERY_COLUMNS = (
-    "ALTER TABLE orders ADD COLUMN IF NOT EXISTS delivery_method VARCHAR(20) NOT NULL DEFAULT 'pickup'",
-    "ALTER TABLE orders ADD COLUMN IF NOT EXISTS shipping_address VARCHAR(200)",
-    "ALTER TABLE orders ADD COLUMN IF NOT EXISTS shipping_region VARCHAR(120)",
-    "ALTER TABLE orders ADD COLUMN IF NOT EXISTS shipping_city VARCHAR(120)",
-    "ALTER TABLE orders ADD COLUMN IF NOT EXISTS shipping_fee INTEGER NOT NULL DEFAULT 0",
-)
-
-# Índices de las columnas por las que más se consulta (A61). PostgreSQL solo indexa la PRIMARY KEY y los
-# `UNIQUE`: declarar una `ForeignKey` en SQLAlchemy **no** crea índice en la columna hija. Sin estos
-# índices, los listados de pedidos (que cargan sus ítems con `selectinload`), los comentarios de una
-# ficha y el orden por fecha recorrían la tabla completa. Se crean al arrancar en PostgreSQL y `IF NOT
-# EXISTS` los hace idempotentes, así que una base ya creada queda igual que una nueva (en una tabla ya
-# grande convendría `CREATE INDEX CONCURRENTLY`, que no puede correr dentro de una transacción).
-PERFORMANCE_INDEXES = (
-    # Lo que sale en cada carga del panel: `SELECT … FROM order_items WHERE order_id IN (…)`.
-    "CREATE INDEX IF NOT EXISTS idx_order_items_order_id ON order_items (order_id)",
-    # Comentarios de una ficha: filtro por producto y estado, ordenados del más nuevo al más viejo.
-    "CREATE INDEX IF NOT EXISTS idx_reviews_product_status_created ON reviews (product_id, status, created_at DESC)",
-    # Moderación y listado público sin producto: filtro por estado y orden por fecha.
-    "CREATE INDEX IF NOT EXISTS idx_reviews_status_created ON reviews (status, created_at DESC)",
-    # Todos los listados de pedidos ordenan por la fecha de creación.
-    "CREATE INDEX IF NOT EXISTS idx_orders_created_at ON orders (created_at DESC)",
-    # Zona de envío por comuna: el checkout busca una por país/región/ciudad (D44).
-    "CREATE INDEX IF NOT EXISTS idx_delivery_zones_place ON delivery_zones (country, region, city)",
-    # Unidades vendidas de cada producto (los «más vendidos» de la vitrina, D54): la subconsulta filtra
-    # `order_items` por producto, que era la otra tabla que más crecía y no tenía índice por esa columna.
-    "CREATE INDEX IF NOT EXISTS idx_order_items_product_id ON order_items (product_id)",
-)
-
-# Todo el mantenimiento de la base al arrancar (columnas retiradas, columnas nuevas, índices y las
-# conversiones de datos) en **una sola lista ordenada**: antes `lifespan` repetía un bucle idéntico por
-# cada bloque de declaraciones. El orden importa (primero la columna que apunta a una tabla que se va a
-# eliminar), y concatenar los bloques lo conserva.
-STARTUP_STATEMENTS = (
-    *(f"ALTER TABLE products DROP COLUMN IF EXISTS {column}" for column in LEGACY_PRODUCT_COLUMNS),
-    *PROFILE_VERIFICATION_COLUMNS,
-    *STORE_CONTENT_COLUMNS,
-    *AGENDA_COLUMNS,
-    *RETIRED_CATALOG_OBJECTS,
-    *RETIRED_STORE_SETTINGS_COLUMNS,
-    *ORDER_PREPARATION_COLUMNS,
-    *PRODUCT_STATUS_STATEMENTS,
-    *ORDER_STATUS_STATEMENTS,
-    *PROFILE_ADDRESS_COLUMNS,
-    *ORDER_DELIVERY_COLUMNS,
-    *INSTAGRAM_CREDENTIALS_COLUMNS,
-    *PERFORMANCE_INDEXES,
-)
-
 VERIFICATION_TTL_MINUTES = 15
 VERIFICATION_RESEND_SECONDS = 60
 VERIFICATION_MAX_SENDS = 4  # envío inicial + 3 reenvíos
@@ -240,17 +57,14 @@ VERIFICATION_MAX_ATTEMPTS = 5
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    # En serverless arrancan varias instancias a la vez (y cada cold start repite el bloque): si dos
-    # ejecutan `create_all` en paralelo, la segunda choca con `pg_type_duplicate_object` al crear una
-    # tabla que la primera acaba de crear. El lock de asesoramiento por transacción serializa el
-    # arranque —la segunda espera y encuentra el esquema hecho— y deja los ALTER en la misma transacción.
-    with engine.begin() as connection:
-        if connection.dialect.name == "postgresql":
-            connection.execute(text("SELECT pg_advisory_xact_lock(73190422)"))
-        Base.metadata.create_all(bind=connection)
-        if connection.dialect.name == "postgresql":
-            for statement in STARTUP_STATEMENTS:
-                connection.execute(text(statement))
+    # El esquema lo versiona Alembic (`app/migrate.py`): en PostgreSQL se lleva la base a `head` al
+    # arrancar —crear si es nueva, adoptar y actualizar si es vieja— y el lock de `run_migrations` evita
+    # que dos instancias que arrancan a la vez migren en paralelo. En SQLite (pruebas) se crea desde los
+    # modelos, así la suite no depende de Alembic ni de un archivo de base.
+    if engine.dialect.name == "postgresql":
+        await asyncio.to_thread(run_migrations, engine)
+    else:
+        Base.metadata.create_all(bind=engine)
     # Renovación automática del token de Instagram (D30): la tarea revisa cada pocas horas y renueva el
     # token de 60 días antes de que venza. Se cancela al apagar para no dejar nada colgado.
     refresh_task = asyncio.create_task(instagram.refresh_loop(lambda: Session(engine)))
@@ -301,6 +115,10 @@ PUBLIC_STATUSES = ["active"]
 # Estados que **no** suman dinero: el panel muestra `refunded` como Cancelado, así que los dos quedan
 # fuera de las ventas, igual que en las tarjetas de Reportes y en los «más vendidos» de la vitrina.
 REPORT_NOT_SALES = ("cancelled", "refunded")
+
+# País donde reparten las zonas de envío (D44): el checkout solo despacha dentro de Chile, así que la
+# búsqueda de la zona filtra también por país y no se cruza con una zona de otro país.
+DELIVERY_COUNTRY = "Chile"
 
 
 def google_configured() -> bool:
@@ -372,8 +190,13 @@ def verification_required() -> bool:
     return settings.email_verification_enabled
 
 
-def start_email_verification(profile: Profile, db: Session) -> bool:
-    """Genera un código nuevo, lo guarda hasheado y envía el correo de confirmación."""
+def start_email_verification(profile: Profile, db: Session, background: BackgroundTasks) -> bool:
+    """Genera un código nuevo, lo guarda hasheado y **encola** el correo de confirmación.
+
+    El envío va en segundo plano (`BackgroundTasks`): antes el registro y el reenvío esperaban a Resend
+    dentro de la request (hasta 10 s por el timeout de `send_email`). El valor de retorno dice si el
+    correo quedó **encolado** —hay proveedor configurado—, no si ya salió.
+    """
     code = generate_verification_code()
     profile.verification_code_hash = hash_code(code)
     profile.verification_expires_at = now_utc() + timedelta(minutes=VERIFICATION_TTL_MINUTES)
@@ -381,7 +204,10 @@ def start_email_verification(profile: Profile, db: Session) -> bool:
     profile.verification_sends = (profile.verification_sends or 0) + 1
     profile.verification_attempts = 0
     db.commit()
-    return send_verification_code(
+    if not settings.email_verification_enabled:
+        return False
+    background.add_task(
+        send_verification_code,
         to=profile.email,
         name=profile.name or "",
         code=code,
@@ -391,6 +217,7 @@ def start_email_verification(profile: Profile, db: Session) -> bool:
         sender=settings.resend_email_from,
         api_url=settings.resend_api_url,
     )
+    return True
 
 
 def require_admin(
@@ -428,39 +255,48 @@ def order_out(order: Order) -> OrderOut:
     return data
 
 
-def notify_order_created(db: Session, order: Order, out: OrderOut) -> None:
-    """Avisa del pedido nuevo al **cliente** (correo del checkout) y a la **tienda** (Contenido › correo).
+def order_notification(order: Order, out: OrderOut, store_email: str) -> dict:
+    """Arma el correo del pedido nuevo **dentro de la request**, con datos planos.
 
-    Es de **mejor esfuerzo**: sin Resend configurado se omite (queda en el log) y cualquier fallo se
-    registra, pero nunca tumba el registro del pedido. La tienda usa el correo de contacto de
+    El envío se agenda como tarea de fondo, así que el payload se arma acá, con la sesión todavía abierta:
+    la tarea no toca la base ni el ORM, solo manda el correo. La tienda usa el correo de contacto de
     `store_settings`; el cliente, el que dejó en el checkout.
     """
-    store = db.get(StoreSettings, True)
+    place = (
+        "Envío a domicilio: " + ", ".join(filter(None, [order.shipping_address, order.shipping_city, order.shipping_region]))
+        if order.delivery_method == "delivery"
+        else (out.shipping_zone_name or order.location or "")
+    )
+    return dict(
+        order_id=order.id[:8].upper(),
+        customer_name=order.customer_name or "",
+        customer_phone=order.customer_phone or "",
+        customer_email=order.customer_email or "",
+        items=[{"name": item.name, "quantity": item.quantity, "unit_price": item.unit_price} for item in order.items],
+        total=order.total,
+        scheduled_date=order.scheduled_date.isoformat() if order.scheduled_date else "",
+        time_slot=out.time_slot_label or "",
+        place=place,
+        payment_method=order.payment_method or "",
+        store_name=settings.store_name,
+        store_url=settings.store_url,
+        store_email=store_email,
+        api_key=settings.resend_api_key,
+        sender=settings.resend_email_from,
+        api_url=settings.resend_api_url,
+    )
+
+
+def notify_order_created(notification: dict) -> None:
+    """Envía la confirmación del pedido en **segundo plano** (la agenda `POST /api/orders`).
+
+    Es de **mejor esfuerzo**: sin Resend configurado se omite (queda en el log) y cualquier fallo se
+    registra, pero nunca tumba el registro del pedido ni la respuesta (el pedido ya está guardado).
+    """
     try:
-        send_order_confirmation(
-            order_id=order.id[:8].upper(),
-            customer_name=order.customer_name or "",
-            customer_phone=order.customer_phone or "",
-            customer_email=order.customer_email or "",
-            items=[{"name": item.name, "quantity": item.quantity, "unit_price": item.unit_price} for item in order.items],
-            total=order.total,
-            scheduled_date=order.scheduled_date.isoformat() if order.scheduled_date else "",
-            time_slot=out.time_slot_label or "",
-            place=(
-            "Envío a domicilio: " + ", ".join(filter(None, [order.shipping_address, order.shipping_city, order.shipping_region]))
-            if order.delivery_method == "delivery"
-            else (out.shipping_zone_name or order.location or "")
-        ),
-            payment_method=order.payment_method or "",
-            store_name=settings.store_name,
-            store_url=settings.store_url,
-            store_email=(store.contact_email if store else None) or "",
-            api_key=settings.resend_api_key,
-            sender=settings.resend_email_from,
-            api_url=settings.resend_api_url,
-        )
+        send_order_confirmation(**notification)
     except Exception:  # noqa: BLE001 — un correo caído no puede tumbar la compra
-        logger.exception("No se pudo enviar la confirmación del pedido %s", order.id)
+        logger.exception("No se pudo enviar la confirmación del pedido %s", notification.get("order_id"))
 
 
 @app.get("/health")
@@ -520,7 +356,7 @@ def google_callback(code: str, state: str | None = None, db: Session = Depends(g
 
 
 @app.post("/api/auth/register", status_code=201)
-def register(payload: RegisterIn, db: Session = Depends(get_db)):
+def register(payload: RegisterIn, background: BackgroundTasks, db: Session = Depends(get_db)):
     email = payload.email.strip().lower()
     if db.scalar(select(Profile).where(Profile.email == email)):
         raise HTTPException(status_code=409, detail="Ya existe una cuenta con ese correo.")
@@ -545,7 +381,7 @@ def register(payload: RegisterIn, db: Session = Depends(get_db)):
             "verification_required": False,
             "message": "Cuenta creada. La confirmación por correo está desactivada (falta configurar Resend).",
         }
-    sent = start_email_verification(profile, db)
+    sent = start_email_verification(profile, db, background)
     return {
         "verification_required": True,
         "email": profile.email,
@@ -585,7 +421,7 @@ def verify_email(payload: VerifyEmailIn, db: Session = Depends(get_db)):
 
 
 @app.post("/api/auth/resend-code")
-def resend_code(payload: ResendCodeIn, db: Session = Depends(get_db)):
+def resend_code(payload: ResendCodeIn, background: BackgroundTasks, db: Session = Depends(get_db)):
     """Reenvía el código (máx. 3 reenvíos y con una espera mínima entre envíos)."""
     profile = db.scalar(select(Profile).where(Profile.email == payload.email.strip().lower()))
     generic = {"ok": True, "message": "Si el correo está registrado, te enviamos un código nuevo."}
@@ -597,7 +433,7 @@ def resend_code(payload: ResendCodeIn, db: Session = Depends(get_db)):
         raise HTTPException(status_code=429, detail=f"Espera {wait} segundos antes de pedir otro código.")
     if (profile.verification_sends or 0) >= VERIFICATION_MAX_SENDS:
         raise HTTPException(status_code=429, detail="Alcanzaste el máximo de códigos. Escríbenos por WhatsApp y te ayudamos.")
-    sent = start_email_verification(profile, db)
+    sent = start_email_verification(profile, db, background)
     return {**generic, "sent": sent}
 
 
@@ -952,18 +788,42 @@ def resolve_delivery_fee(db: Session, payload: OrderIn, subtotal: int) -> int:
     address = (payload.shipping_address or "").strip()
     if not address or not region or not city:
         raise HTTPException(status_code=422, detail="Completa la dirección de envío: calle, región y comuna.")
-    zone = db.scalar(
-        select(DeliveryZone).where(
+    # El país también filtra: sin él, dos zonas con la misma región y comuna (o una fila vieja sin país)
+    # podían devolver más de una y `db.scalar` levantaba `MultipleResultsFound` → 500. `.first()` toma la
+    # más antigua si quedaran duplicados, en vez de reventar el checkout.
+    zone = db.scalars(
+        select(DeliveryZone)
+        .where(
+            func.lower(DeliveryZone.country) == DELIVERY_COUNTRY.lower(),
             func.lower(DeliveryZone.region) == region.lower(),
             func.lower(DeliveryZone.city) == city.lower(),
             DeliveryZone.active.is_(True),
         )
-    )
+        .order_by(DeliveryZone.created_at)
+        .limit(1)
+    ).first()
     if not zone:
         raise HTTPException(status_code=409, detail="No tenemos envío a esa comuna. Revisa la dirección o escríbenos por WhatsApp.")
     if zone.free_threshold and subtotal >= zone.free_threshold:
         return 0
     return zone.fee
+
+
+def validate_products(db: Session, items) -> None:
+    """Valida que los productos del pedido existan, en **una** consulta (antes era un `db.get` por ítem).
+
+    La tienda es «bajo pedido» (D35): el stock no bloquea la compra, solo se valida que el producto
+    exista, porque el catálogo pudo cambiar entre que el cliente armó el carrito y confirmó. Se llama en
+    el alta y en la edición del pedido, antes de tocar la orden (así un ítem inválido no deja nada a
+    medio escribir).
+    """
+    product_ids = {item.product_id for item in items if item.product_id}
+    if not product_ids:
+        return
+    existing = set(db.scalars(select(Product.id).where(Product.id.in_(product_ids))).all())
+    for item in items:
+        if item.product_id and item.product_id not in existing:
+            raise HTTPException(status_code=409, detail=f"Producto «{item.name}» no encontrado.")
 
 
 def validate_schedule(db: Session, payload: OrderIn) -> None:
@@ -990,8 +850,9 @@ def validate_schedule(db: Session, payload: OrderIn) -> None:
 
 
 @app.post("/api/orders", response_model=OrderOut, status_code=201)
-def create_order(payload: OrderIn, db: Session = Depends(get_db)):
+def create_order(payload: OrderIn, background: BackgroundTasks, db: Session = Depends(get_db)):
     validate_schedule(db, payload)
+    validate_products(db, payload.items)
     subtotal = sum(item.unit_price * item.quantity for item in payload.items)
     # La tarifa de envío se recalcula en el servidor (D44): el `total` es subtotal + envío.
     shipping_fee = resolve_delivery_fee(db, payload, subtotal)
@@ -1009,16 +870,8 @@ def create_order(payload: OrderIn, db: Session = Depends(get_db)):
         order.customer_id = payload.customer_id
     db.add(order)
     db.flush()
-    # Los productos del pedido se validan en **una** consulta (antes era un `db.get` por ítem). La tienda
-    # es «bajo pedido»: el stock no bloquea la compra, solo se valida que el producto exista, porque el
-    # catálogo pudo cambiar entre que el cliente armó el carrito y confirmó.
-    product_ids = {item.product_id for item in payload.items if item.product_id}
-    existing = set(db.scalars(select(Product.id).where(Product.id.in_(product_ids))).all()) if product_ids else set()
     for item in payload.items:
         db.add(OrderItem(order_id=order.id, **item.model_dump()))
-        if item.product_id and item.product_id not in existing:
-            db.rollback()
-            raise HTTPException(status_code=409, detail=f"Producto «{item.name}» no encontrado.")
     try:
         db.commit()
     except IntegrityError as error:
@@ -1026,7 +879,12 @@ def create_order(payload: OrderIn, db: Session = Depends(get_db)):
         raise HTTPException(status_code=409, detail="No se pudo registrar el pedido.") from error
     order = db.scalar(select(Order).options(selectinload(Order.items), selectinload(Order.time_slot), selectinload(Order.shipping_zone)).where(Order.id == order.id))
     out = order_out(order)
-    notify_order_created(db, order, out)
+    # El correo (cliente + tienda) sale **después** de responder: la request ya no espera a Resend.
+    store = db.get(StoreSettings, True)
+    background.add_task(
+        notify_order_created,
+        order_notification(order, out, (store.contact_email if store else None) or ""),
+    )
     return out
 
 
@@ -1049,8 +907,14 @@ def update_order_status(order_id: str, payload: OrderStatusPatch, db: Session = 
 
 @app.put("/api/orders/{order_id}", response_model=OrderOut, dependencies=[Depends(require_admin)])
 def update_order(order_id: str, payload: OrderIn, db: Session = Depends(get_db)):
-    """Corrige los datos de un pedido. No toca el stock ni el estado (el estado se cambia en su endpoint)."""
+    """Corrige los datos de un pedido. No toca el stock ni el estado (el estado se cambia en su endpoint).
+
+    Valida la agenda y los productos igual que el alta: al editar se puede cambiar la fecha, la franja o
+    los ítems, y antes el PUT guardaba una combinación fecha/franja imposible (o un producto inexistente).
+    """
     order = find_or_404(db, Order, order_id)
+    validate_schedule(db, payload)
+    validate_products(db, payload.items)
     subtotal = sum(item.unit_price * item.quantity for item in payload.items)
     shipping_fee = resolve_delivery_fee(db, payload, subtotal)
     for key, value in payload.model_dump(exclude={"items", "customer_id", "status"}).items():
@@ -1080,24 +944,44 @@ def my_orders(authorization: str | None = Header(default=None), db: Session = De
 # ── Reportes del negocio (D21) ──────────────────────────────────────────────
 
 
-def report_orders(db: Session, start: date | None, end: date | None) -> list[Order]:
-    """Pedidos del tramo `[start 00:00, end 00:00)` en UTC; sin fechas, todo el historial."""
-    query = select(Order).options(selectinload(Order.items), selectinload(Order.time_slot), selectinload(Order.shipping_zone))
+def report_window(start: date | None, end: date | None) -> list:
+    """Filtros de fecha del tramo `[start 00:00, end 00:00)` en UTC; sin fechas, todo el historial."""
+    filters = []
     if start is not None:
-        query = query.where(Order.created_at >= datetime.combine(start, time.min, tzinfo=timezone.utc))
+        filters.append(Order.created_at >= datetime.combine(start, time.min, tzinfo=timezone.utc))
     if end is not None:
-        query = query.where(Order.created_at < datetime.combine(end, time.min, tzinfo=timezone.utc))
-    return list(db.scalars(query).all())
+        filters.append(Order.created_at < datetime.combine(end, time.min, tzinfo=timezone.utc))
+    return filters
 
 
-def report_totals(orders: list[Order]) -> ReportTotalsOut:
-    """Totales de un tramo: los cancelados cuentan como pedido, pero no como venta."""
-    sales = [order for order in orders if order.status not in REPORT_NOT_SALES]
+def report_totals(db: Session, start: date | None, end: date | None) -> ReportTotalsOut:
+    """Totales de un tramo, agregados en **SQL**.
+
+    Los cancelados y reembolsados cuentan como pedido, pero no como venta (y por eso no suman unidades
+    ni ingresos). Antes la API bajaba todos los pedidos con sus ítems y sumaba en Python: el costo
+    crecía con el historial y la memoria del proceso. Ahora son dos consultas de agregación, sin traer
+    una sola fila de pedido.
+    """
+    filters = report_window(start, end)
+    sales_only = Order.status.notin_(REPORT_NOT_SALES)
+    orders, sales_orders, revenue = db.execute(
+        select(
+            func.count(Order.id),
+            func.coalesce(func.sum(case((sales_only, 1), else_=0)), 0),
+            func.coalesce(func.sum(case((sales_only, Order.total), else_=0)), 0),
+        ).where(*filters)
+    ).one()
+    units = db.scalar(
+        select(func.coalesce(func.sum(OrderItem.quantity), 0))
+        .select_from(OrderItem)
+        .join(Order, OrderItem.order_id == Order.id)
+        .where(*filters, sales_only)
+    )
     return ReportTotalsOut(
-        orders=len(orders),
-        sales_orders=len(sales),
-        units=sum(item.quantity for order in sales for item in order.items),
-        revenue=sum(order.total for order in sales),
+        orders=int(orders or 0),
+        sales_orders=int(sales_orders or 0),
+        units=int(units or 0),
+        revenue=int(revenue or 0),
     )
 
 
@@ -1115,59 +999,94 @@ def store_reports(
     el historial. `to` es **exclusivo** (el día siguiente) y las fechas se interpretan en UTC, como la
     fecha de creación de los pedidos; sin fechas se reporta todo el historial.
     """
-    orders = report_orders(db, start, end)
-    sales = [order for order in orders if order.status not in REPORT_NOT_SALES]
+    filters = report_window(start, end)
+    sales_only = Order.status.notin_(REPORT_NOT_SALES)
 
     # Productos vendidos en el período. Se agrupa por **nombre**, que es lo que muestra el panel; la
     # categoría la resuelve el frontend con su catálogo, igual que antes.
-    products: dict[str, dict] = {}
-    for order in sales:
-        for item in order.items:
-            row = products.setdefault(item.name, {"name": item.name, "units": 0, "revenue": 0})
-            row["units"] += item.quantity
-            row["revenue"] += item.unit_price * item.quantity
+    product_rows = db.execute(
+        select(
+            OrderItem.name,
+            func.sum(OrderItem.quantity),
+            func.sum(OrderItem.unit_price * OrderItem.quantity),
+        )
+        .join(Order, OrderItem.order_id == Order.id)
+        .where(*filters, sales_only)
+        .group_by(OrderItem.name)
+        .order_by(func.sum(OrderItem.quantity).desc(), func.sum(OrderItem.unit_price * OrderItem.quantity).desc())
+    ).all()
 
-    # Dónde retiran los pedidos: el punto de retiro (todos son presenciales, D33).
-    places: dict[str, dict] = {}
-    for order in sales:
-        label = order.shipping_zone.name if order.shipping_zone else (order.location or "Sin punto definido")
-        row = places.setdefault(label, {"label": label, "orders": 0, "units": 0, "revenue": 0})
-        row["orders"] += 1
-        row["units"] += sum(item.quantity for item in order.items)
-        row["revenue"] += order.total
+    # Dónde retiran los pedidos: el punto de retiro (todos son presenciales, D33). Las unidades salen de
+    # una subconsulta por pedido, así el `GROUP BY` del punto no multiplica filas al unir los ítems.
+    units_by_order = (
+        select(OrderItem.order_id.label("order_id"), func.sum(OrderItem.quantity).label("units"))
+        .group_by(OrderItem.order_id)
+        .subquery()
+    )
+    place_label = func.coalesce(ShippingZone.name, Order.location, "Sin punto definido").label("label")
+    place_rows = db.execute(
+        select(
+            place_label,
+            func.count(Order.id),
+            func.coalesce(func.sum(units_by_order.c.units), 0),
+            func.coalesce(func.sum(Order.total), 0),
+        )
+        .select_from(Order)
+        .outerjoin(ShippingZone, Order.shipping_zone_id == ShippingZone.id)
+        .outerjoin(units_by_order, units_by_order.c.order_id == Order.id)
+        .where(*filters, sales_only)
+        .group_by(place_label)
+        .order_by(func.sum(Order.total).desc())
+    ).all()
 
-    # Día y franja de retiro agendados: sirven para planificar producción y horarios.
+    # Franja de retiro agendada: sirve para planificar producción y horarios.
+    slot_rows = db.execute(
+        select(TimeSlot.start_time, TimeSlot.end_time, func.count(Order.id))
+        .select_from(Order)
+        .join(TimeSlot, Order.time_slot_id == TimeSlot.id)
+        .where(*filters, sales_only)
+        .group_by(TimeSlot.start_time, TimeSlot.end_time)
+    ).all()
+
+    # Día de la semana agendado: se cuenta en Python sobre la columna de fechas (una sola consulta
+    # estrecha) porque `extract('dow')` no se compila igual en PostgreSQL y en SQLite, que es con lo que
+    # corre la suite.
     weekdays: dict[int, int] = {}
-    slots: dict[str, int] = {}
-    for order in sales:
-        if order.scheduled_date is not None:
-            weekday = (order.scheduled_date.weekday() + 1) % 7  # 0 domingo … 6 sábado
-            weekdays[weekday] = weekdays.get(weekday, 0) + 1
-        if order.time_slot is not None:
-            label = f"{order.time_slot.start_time}–{order.time_slot.end_time}"
-            slots[label] = slots.get(label, 0) + 1
+    for scheduled in db.scalars(select(Order.scheduled_date).where(*filters, sales_only, Order.scheduled_date.isnot(None))).all():
+        weekday = (scheduled.weekday() + 1) % 7  # 0 domingo … 6 sábado
+        weekdays[weekday] = weekdays.get(weekday, 0) + 1
 
     # Comparación con el tramo anterior de igual largo (solo si lo piden y hay fechas).
     previous = None
     if compare and start is not None and end is not None:
         length = end - start
-        previous = report_totals(report_orders(db, start - length, start))
+        previous = report_totals(db, start - length, start)
 
-    # El pedido más antiguo se lee como columna (no con `min()`): así la fecha vuelve como datetime y no
-    # como el texto que devolvería una función de agregación.
+    # Pedidos del período que todavía no se retiran, y el pedido más antiguo (el selector de meses del
+    # panel usa esa fecha).
+    pending_pickup = db.scalar(select(func.count(Order.id)).where(*filters, Order.status.in_(OPEN_ORDER_STATUSES)))
     oldest = db.scalar(select(Order.created_at).order_by(Order.created_at.asc()).limit(1))
 
     return ReportOut(
         from_date=start,
         to_date=end,
-        **report_totals(orders).model_dump(),
-        pending_pickup=sum(1 for order in orders if order.status in OPEN_ORDER_STATUSES),
+        **report_totals(db, start, end).model_dump(),
+        pending_pickup=int(pending_pickup or 0),
         oldest_order_at=oldest,
         previous=previous,
-        products=[ReportProductOut(**row) for row in sorted(products.values(), key=lambda row: (-row["units"], -row["revenue"]))],
-        places=[ReportPlaceOut(**row) for row in sorted(places.values(), key=lambda row: -row["revenue"])],
+        products=[
+            ReportProductOut(name=name, units=int(units), revenue=int(revenue))
+            for name, units, revenue in product_rows
+        ],
+        places=[
+            ReportPlaceOut(label=label, orders=int(orders), units=int(units), revenue=int(revenue))
+            for label, orders, units, revenue in place_rows
+        ],
         weekdays=[ReportWeekdayOut(weekday=day, orders=count) for day, count in sorted(weekdays.items(), key=lambda row: -row[1])],
-        slots=[ReportSlotOut(label=label, orders=count) for label, count in sorted(slots.items(), key=lambda row: -row[1])],
+        slots=[
+            ReportSlotOut(label=f"{start_time}–{end_time}", orders=int(orders))
+            for start_time, end_time, orders in sorted(slot_rows, key=lambda row: -row[2])
+        ],
     )
 
 
@@ -1175,10 +1094,25 @@ def store_reports(
 
 @app.post("/api/upload", dependencies=[Depends(require_admin)])
 async def upload_image(file: UploadFile = File(...)):
-    ext = os.path.splitext(file.filename or "")[1][:10].lower()
+    """Guarda una imagen del panel y devuelve su URL.
+
+    Se valida la **extensión** (no se sube cualquier archivo con nombre de imagen: la carpeta se sirve
+    tal cual) y el **tamaño** (se lee con tope, así un archivo enorme no se carga entero en memoria).
+    """
+    ext = os.path.splitext(file.filename or "")[1].lower()
+    if ext not in ALLOWED_IMAGE_EXTENSIONS:
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail="Formato no permitido. Sube una imagen PNG, JPG, WEBP, GIF o AVIF.",
+        )
+    data = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="La imagen supera los 5 MB.")
+    if not data:
+        raise HTTPException(status_code=400, detail="El archivo está vacío.")
     name = f"{uuid.uuid4()}{ext}"
     with open(os.path.join(UPLOAD_DIR, name), "wb") as handle:
-        handle.write(await file.read())
+        handle.write(data)
     return {"url": f"/uploads/{name}"}
 
 
@@ -1259,17 +1193,37 @@ def instagram_refresh(db: Session = Depends(get_db)):
 
 # ── Contenido y ajustes ─────────────────────────────────────────────────────
 
+def store_settings(db: Session) -> StoreSettings:
+    """Fila única de ajustes, creada con sus valores por defecto si la instalación es nueva.
+
+    El GET la crea porque la tabla no tiene fila hasta el primer guardado (sin ella la respuesta no
+    tendría `name` ni `updated_at`). Si dos peticiones la crean a la vez, la segunda choca con la PK: en
+    vez de devolver un 409 en un GET, se relee la fila que ganó.
+    """
+    record = db.get(StoreSettings, True)
+    if record is not None:
+        return record
+    record = StoreSettings(id=True)
+    db.add(record)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        current = db.get(StoreSettings, True)
+        if current is None:
+            raise
+        return current
+    db.refresh(record)
+    return record
+
+
 @app.get("/api/settings", response_model=SettingsOut)
 def get_store_settings(db: Session = Depends(get_db)):
-    # La fila de ajustes es única y puede no existir todavía en una instalación nueva. Si falta se crea
-    # con sus valores por defecto: antes se devolvía un objeto sin `name` ni `updated_at` y el GET
-    # fallaba con 500 hasta que alguien guardara desde el panel.
-    exists = db.get(StoreSettings, True)
-    return exists if exists is not None else commit(db, StoreSettings(id=True))
+    return store_settings(db)
 
 
 @app.put("/api/settings", response_model=SettingsOut, dependencies=[Depends(require_admin)])
 def update_store_settings(payload: SettingsIn, db: Session = Depends(get_db)):
-    record = db.get(StoreSettings, True) or StoreSettings(id=True)
+    record = store_settings(db)
     for key, value in payload.model_dump().items(): setattr(record, key, value)
     return commit(db, record)

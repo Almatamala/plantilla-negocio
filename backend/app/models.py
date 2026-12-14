@@ -1,7 +1,7 @@
 import uuid
 from datetime import date, datetime
 from typing import Optional
-from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, String, Text, func
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Index, Integer, String, Text, func
 from sqlalchemy import JSON
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from .database import Base
@@ -49,6 +49,12 @@ class Category(Base):
 
 class Product(Base):
     __tablename__ = "products"
+    # El catálogo público filtra por estado y ordena por fecha; el panel filtra por categoría. Son los
+    # índices que una base nueva trae desde `create_all` y desde la línea base de Alembic (A61).
+    __table_args__ = (
+        Index("idx_products_status_created_at", "status", "created_at"),
+        Index("idx_products_category_id", "category_id"),
+    )
     id: Mapped[str] = mapped_column(UUID, primary_key=True, default=new_id)
     category_id: Mapped[Optional[str]] = mapped_column(ForeignKey("categories.id", ondelete="SET NULL"))
     name: Mapped[str] = mapped_column(String(180), nullable=False)
@@ -82,6 +88,8 @@ class TimeSlot(Base):
     horario).
     """
     __tablename__ = "time_slots"
+    # La agenda del checkout pide las franjas de un punto (`GET /api/time-slots?zone_id=`).
+    __table_args__ = (Index("idx_time_slots_zone_id", "zone_id"),)
     id: Mapped[str] = mapped_column(UUID, primary_key=True, default=new_id)
     zone_id: Mapped[str] = mapped_column(ForeignKey("shipping_zones.id", ondelete="CASCADE"), nullable=False)
     start_time: Mapped[str] = mapped_column(String(10), nullable=False)
@@ -129,6 +137,8 @@ class DeliveryZone(Base):
     envío no se menciona en la tienda (D44).
     """
     __tablename__ = "delivery_zones"
+    # El checkout busca la zona que cubre la comuna por país > región > ciudad.
+    __table_args__ = (Index("idx_delivery_zones_place", "country", "region", "city"),)
     id: Mapped[str] = mapped_column(UUID, primary_key=True, default=new_id)
     country: Mapped[str] = mapped_column(String(80), nullable=False, default="Chile")
     region: Mapped[str] = mapped_column(String(120), nullable=False)
@@ -143,6 +153,11 @@ class DeliveryZone(Base):
 class Review(Base):
     """Comentarios de clientes por producto, moderados por el admin."""
     __tablename__ = "reviews"
+    # Comentarios de una ficha y bandeja de moderación: filtro por producto/estado y orden por fecha.
+    __table_args__ = (
+        Index("idx_reviews_product_status_created", "product_id", "status", "created_at"),
+        Index("idx_reviews_status_created", "status", "created_at"),
+    )
     id: Mapped[str] = mapped_column(UUID, primary_key=True, default=new_id)
     product_id: Mapped[str] = mapped_column(ForeignKey("products.id", ondelete="CASCADE"), nullable=False)
     author: Mapped[str] = mapped_column(String(120), nullable=False)
@@ -155,6 +170,12 @@ class Review(Base):
 
 class Order(Base):
     __tablename__ = "orders"
+    # Listados del panel (estado + fecha), cuenta del cliente y reportes por fecha de creación.
+    __table_args__ = (
+        Index("idx_orders_created_at", "created_at"),
+        Index("idx_orders_status_created_at", "status", "created_at"),
+        Index("idx_orders_customer_id", "customer_id"),
+    )
     id: Mapped[str] = mapped_column(UUID, primary_key=True, default=new_id)
     customer_id: Mapped[Optional[str]] = mapped_column(ForeignKey("profiles.id", ondelete="SET NULL"))
     customer_name: Mapped[Optional[str]] = mapped_column(String(180))
@@ -184,6 +205,11 @@ class Order(Base):
 
 class OrderItem(Base):
     __tablename__ = "order_items"
+    # Ítems de un pedido (se cargan con `selectinload`) y unidades vendidas por producto (D54).
+    __table_args__ = (
+        Index("idx_order_items_order_id", "order_id"),
+        Index("idx_order_items_product_id", "product_id"),
+    )
     id: Mapped[str] = mapped_column(UUID, primary_key=True, default=new_id)
     order_id: Mapped[str] = mapped_column(ForeignKey("orders.id", ondelete="CASCADE"), nullable=False)
     product_id: Mapped[Optional[str]] = mapped_column(ForeignKey("products.id", ondelete="SET NULL"))

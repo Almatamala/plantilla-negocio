@@ -1,15 +1,15 @@
 # Plan de Implementación — BOSQUE
 
 **Proyecto:** Tienda BOSQUE (repostería)
-**Basado en:** `RPD.md` (decisiones D1–D54; D5, D6, D11 y D23 quedaron retiradas)
-**Fecha:** 2026-10-07 · **Estado:** documento vivo — despliegue y pendientes
+**Basado en:** `RPD.md` (decisiones D1–D60; D5, D6, D11 y D23 quedaron retiradas)
+**Fecha:** 2026-12-04 · **Estado:** documento vivo — despliegue y pendientes
 
 ---
 
 ## 0. Cómo usar este documento
 
 - **Qué queda acá:** lo que **falta hacer** y cómo **desplegar**. El **estado actual del código** y las
-  **decisiones** (D1–D54, con D5, D6, D11 y D23 retiradas) viven en `RPD.md`, incluido el detalle de los
+  **decisiones** (D1–D60, con D5, D6, D11 y D23 retiradas) viven en `RPD.md`, incluido el detalle de los
   ajustes ya implementados (el historial por tanda que tenía este documento en §3 se retiró).
 - **Regla del proyecto (AGENTS.md):** antes de escribir código, leer la guía correspondiente en
   `node_modules/next/dist/docs/` (esta versión de Next.js tiene breaking changes respecto de lo conocido).
@@ -25,21 +25,26 @@ Hoy la tienda corre en local (Next + API dockerizada con `docker-compose.backend
 1. **Reconstruir y redesplegar la imagen de la API (obligatorio).** El `Dockerfile` copia el código
    (`COPY . .`) y arranca `uvicorn` **sin `--reload`**, así que un contenedor viejo sirve código viejo.
    En local basta `docker compose -f docker-compose.backend.yml up --build -d`; en AWS, subir la imagen a
-   ECR y redesplegar (ECS/EC2). Los **índices** de A61 y los `ALTER`/`DROP` de columnas retiradas se
-   ejecutan también al arrancar: sin reconstruir la imagen, la base queda sin ellos y con columnas que ya
-   nadie usa (entre las últimas bajas están las tres tarjetas de beneficios, **D54**).
-2. **Schema sin Alembic.** Las tablas se crean al arrancar con `Base.metadata.create_all`, que **no** altera
-   tablas existentes. Para mantener al día una base ya creada, la API ejecuta al arrancar listas
-   idempotentes de `ALTER TABLE …`/`DROP … IF EXISTS` **solo en PostgreSQL** (catálogo retirado, columnas de
-   verificación y de contenido, agenda y ajustes retirados). Entre los últimos retiros están
-   `time_slots.label`, `closed_days.reason` y la tabla `closed_weekdays` (**D32**), el tipo del punto y el de
-   la entrega   `shipping_zones.type` / `orders.fulfillment` (**D33**), los datos bancarios
-   `store_settings.bank_account_info` (**D34**) y la reserva de stock `orders.expires_at` junto con
-   `products.allow_backorder` (el «bajo pedido» ahora es **implícito**); además se **agrega**
-   `products.preparation_days` (los **días de preparación**, **D35**). Un `UPDATE` convierte a `active` los
-   productos con estados retirados (`draft`, `sold_out`, `preorder`, **D36**) y otro convierte a `pending`
-   los pedidos guardados en `paid`/`preparing` (estados unificados, **D37**). Con **D44** se **crea** la tabla `delivery_zones` (envíos por comuna) y se **agregan** `profiles.address`/`region`/`city` y las columnas de entrega de `orders` (`delivery_method`, `shipping_address`, `shipping_region`, `shipping_city`, `shipping_fee`). El usuario de la base
-   debe tener permiso DDL; en RDS, verificar que no esté restringido. En una base nueva no hace nada.
+   ECR y redesplegar (ECS/EC2). La imagen lleva también `alembic.ini` y `migrations/`: al arrancar, la API
+   aplica las migraciones pendientes (**D57**), así que una imagen vieja deja la base sin `0002` —columnas
+   que ya nadie usa e índices faltantes, entre ellos los de A61—.
+2. **Schema con Alembic (D57).** El esquema está versionado en `backend/migrations/`:
+   - **`0001_initial_schema`** crea una base **nueva**: las tablas y los índices tal como los describen los
+     modelos (incluidos los de A61 y los nuevos de pedidos, catálogo, franjas y reseñas).
+   - **`0002_legacy_upgrade`** aplica **una sola vez** a una base ya creada el mantenimiento que antes se
+     repetía en cada arranque: `time_slots.label`, `closed_days.reason` y la tabla `closed_weekdays`
+     (**D32**), el tipo del punto y de la entrega `shipping_zones.type`/`orders.fulfillment` (**D33**), los
+     datos bancarios `store_settings.bank_account_info` (**D34**), `orders.expires_at` y
+     `products.allow_backorder` junto con la columna nueva `products.preparation_days` (**D35**), las
+     conversiones de estados (**D36/D37**), la tabla `delivery_zones` y las columnas de envío (**D44**), los
+     ajustes retirados y los índices. Las sentencias viven en `backend/app/schema.py` (dato puro).
+   - Al arrancar, `app/migrate.py` lleva la base a **`head`** con un **lock de asesoramiento** que serializa
+     las instancias. Una base creada **antes** de Alembic (tablas y sin `alembic_version`) se **marca** con
+     la línea base y después recibe `0002`: no se recrean tablas ni se pierden datos. Sin migración
+     pendiente, el arranque **no toca el esquema**.
+   - Manual, contra la misma `DATABASE_URL` de la API: `cd backend && alembic upgrade head`. Para un cambio
+     nuevo: `alembic revision --autogenerate -m "…"`, revisar el archivo y aplicarlo.
+   - El usuario de la base debe tener permiso DDL; en RDS, verificar que no esté restringido.
 3. **Variables de entorno.** `AUTH_JWT_SECRET` debe ser **el mismo** en Next.js y en la API (si difiere, las
    sesiones dejan de validar); `CORS_ORIGINS` debe incluir el dominio de producción; `ADMIN_EMAILS` define
    quién obtiene rol `admin`; `NEXT_PUBLIC_API_URL` apunta al dominio/balanceador de la API.
@@ -97,7 +102,13 @@ Lo que **falta** está en §4 y el checklist de la pasarela en §5.
    D44). El **catálogo real ya está cargado**.
 4. **Desplegar en AWS** (§1): reconstruir la imagen de la API y cargar las variables de entorno. Sin la
    reconstrucción, la tienda no ve los **destacados** (`GET /api/products/highlights`, D54) —la sección cae
-   al catálogo que ya tiene— y la base se queda con las columnas retiradas de los beneficios.
+   al catálogo que ya tiene— y la base se queda sin la migración `0002` (columnas retiradas e índices
+   faltantes).
+5. **Medir antes de optimizar más (D57–D60).** Con las migraciones, el correo fuera de la request, los
+   reportes en SQL y los índices ya puestos, el siguiente paso es **medir**: `oha`/`wrk` contra
+   `/api/products`, `/api/products/highlights`, `/api/reports` y `POST /api/orders` (p50/p99), más el cold
+   start real. Con esos números se decide si vale la pena ajustar el pool de conexiones, cambiar el hash de
+   los códigos de verificación (hoy bcrypt) o pasar los ids a `uuid` nativo; sin medición no se cambia más.
 
 ---
 
