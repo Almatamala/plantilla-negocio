@@ -1,6 +1,9 @@
 import rawSnapshot from "@/scripts/demo-snapshot.json";
+import { demoMode } from "@/lib/demo-mode";
 import type { Product, ProductStatus } from "@/lib/products";
 import { mergeSettings, storeConfig, type ApiSettings } from "@/lib/store-config";
+
+export { demoMode };
 
 /**
  * Identidad y catálogo de la **demo de BOSQUE**, tomados de `scripts/demo-snapshot.json`
@@ -11,15 +14,9 @@ import { mergeSettings, storeConfig, type ApiSettings } from "@/lib/store-config
  * o con la base sin sembrar mostraba «Tienda Base» en vez de la repostería. Con esto, la demo **parte**
  * de Bosque y la API solo la ajusta: lo que no responde nunca deja la tienda con la identidad genérica.
  *
- * Modo demo: se activa **solo en Vercel** (el despliegue de la demo). `NEXT_PUBLIC_VERCEL_ENV` la
- * inyecta Vercel al compilar, así que en local vale `undefined` y la tienda sigue partiendo de la
- * plantilla: este respaldo nunca cambia un desarrollo. En Vercel se prende solo, sin tener que cargar
- * una variable más, y se apaga con `NEXT_PUBLIC_DEMO_MODE=false` para desplegar una tienda real.
- * Al ser `NEXT_PUBLIC_*`, se fija al compilar.
+ * Modo demo: la bandera vive en `lib/demo-mode.ts` (la leen también piezas livianas que no cargan este
+ * catálogo).
  */
-const demoFlag = process.env.NEXT_PUBLIC_DEMO_MODE;
-export const demoMode = demoFlag ? demoFlag === "true" : Boolean(process.env.NEXT_PUBLIC_VERCEL_ENV);
-
 type SnapshotProduct = {
   name: string;
   slug: string;
