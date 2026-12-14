@@ -1,6 +1,6 @@
 import { Storefront } from "@/components/storefront";
-import { products } from "@/lib/products";
+import { initialProducts } from "@/lib/demo-defaults";
 
 export default function Home() {
-  return <Storefront products={products} />;
+  return <Storefront products={initialProducts} />;
 }

@@ -3,7 +3,8 @@
 import { useEffect, useState } from "react";
 import { pruneCart } from "@/lib/cart";
 import { fetchCatalog } from "@/lib/catalog";
-import { products as demoProducts, type Product } from "@/lib/products";
+import { initialProducts } from "@/lib/demo-defaults";
+import type { Product } from "@/lib/products";
 import { loadResource } from "@/lib/resource";
 
 /**
@@ -42,7 +43,7 @@ export async function loadCatalog(): Promise<Product[] | null> {
   return (await readCatalog()).catalog;
 }
 
-export function useCatalog(initial: Product[] = demoProducts): { catalog: Product[]; offline: boolean } {
+export function useCatalog(initial: Product[] = initialProducts): { catalog: Product[]; offline: boolean } {
   const [catalog, setCatalog] = useState<Product[]>(initial);
   const [offline, setOffline] = useState(false);
 

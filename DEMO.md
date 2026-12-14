@@ -70,6 +70,7 @@ Se definen una sola vez en el proyecto y las comparten los dos servicios.
 | `UPLOAD_DIR` | `/tmp/uploads` |
 | `STORE_NAME` | `BOSQUE` |
 | `STORE_URL` | `https://<dominio>` |
+| `NEXT_PUBLIC_DEMO_MODE` | `true` (solo en el proyecto de la demo; ver «La tienda siempre se ve como Bosque») |
 
 **Déjalo vacío a propósito:** `RESEND_API_KEY`, `RESEND_EMAIL_FROM`, `GOOGLE_CLIENT_ID`,
 `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI` y todo `TBK_*`. Sin Resend la confirmación por correo se
@@ -116,6 +117,20 @@ de publicar.
 El archivo se versiona con el repo, así que el deploy no necesita tu base. Si borras
 `scripts/demo-snapshot.json`, la siembra cae al catálogo de ejemplo de la plantilla. Cuando cambies
 productos o textos en la base, vuelve a correr `npm run demo:export` y luego la siembra.
+
+### La tienda siempre se ve como Bosque
+
+Los textos, las fotos y el catálogo del snapshot también se empaquetan en el **frontend**
+(`lib/demo-defaults.ts`), así que la tienda **arranca** con la identidad de Bosque antes de hablar con
+la API y vuelve a ella si la API no responde, tarda o su base quedó sin sembrar. Por eso una primera
+visita ya no muestra «Tienda Base» mientras carga (o cuando la base de Neon está dormida).
+
+Esto es **solo para el despliegue de la demo**: se activa con `NEXT_PUBLIC_DEMO_MODE=true` en el
+proyecto de Vercel de la demo. Sin la variable, la tienda se comporta como siempre (local y tiendas
+reales parten de la plantilla y de la API). Se fija al compilar, como el resto de `NEXT_PUBLIC_*`: si
+la agregas o la cambias, vuelve a desplegar. Cuando cambies productos o textos en la base, corre
+`npm run demo:export` para actualizar también ese respaldo (si no, el respaldo queda con la versión
+anterior del snapshot).
 
 ## 5. Sembrar los datos de la demo
 
